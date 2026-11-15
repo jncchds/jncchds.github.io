@@ -133,6 +133,9 @@
   .chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin: 0 -16px 12px; padding-left: 16px; padding-right: 16px; scrollbar-width: none; }
   .chip { border: 1px solid var(--line); background: var(--card); border-radius: 99px; padding: 6px 12px; white-space: nowrap; font-size: 14px; }
   .chip.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .chip.extra:not(.on) { border-style: dashed; }
+  .chips-sep { flex: none; width: 1px; background: var(--line); margin: 4px 2px; }
+  .sub { font-size: 13px; color: var(--muted); margin: 4px 0 -4px; }
   .chip i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--c); margin-right: 6px; }
   .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
   .tile { border: 0; background: none; padding: 0; text-align: left; display: grid; gap: 4px; }
@@ -271,6 +274,10 @@ const previews = {}; // fileId -> data URL of a photo uploaded in this session (
 function saveData() { store.set('data', JSON.stringify(data)); }
 const byId = (list, id) => list.find(x => x.id === id);
 const liveCats = () => data.categories.filter(c => !c.deleted).sort((a, b) => a.order - b.order);
+// trackOnly categories (accessories etc.) are only kept track of: never picked for a new grid by default.
+const outfitCats = () => liveCats().filter(c => !c.trackOnly);
+const extraCats = () => liveCats().filter(c => c.trackOnly);
+const shownCats = () => outfitCats().concat(extraCats());
 const catColor = id => {
   const i = data.categories.slice().sort((a, b) => a.order - b.order).findIndex(c => c.id === id);
   return 'var(--c' + ((i < 0 ? 0 : i) % 8) + ')';
@@ -682,15 +689,17 @@ async function saveGridCells(g, cells) {
 }
 
 function newGridDialog() {
-  const cats = liveCats();
+  const chip = (c, on) => '<button class="chip' + (on ? ' on' : '') + (c.trackOnly ? ' extra' : '') + '" data-id="' + c.id + '"><i style="--c:' + catColor(c.id) + '"></i>' + esc(c.name) + '</button>';
+  const extras = extraCats();
   const body = openDialog('Нова сітка',
     '<label>Назва<input class="field" id="gName" placeholder="Напр. Осінь, робота" value="Сітка ' + (data.grids.length + 1) + '"></label>' +
     '<div class="muted" style="font-size:14px">Категорії (скільки категорій — такого розміру сітка: 3 → 3×3, 4 → 4×4)</div>' +
-    '<div class="row" id="gCats">' + cats.map((c, i) => '<button class="chip' + (i < 3 ? ' on' : '') + '" data-id="' + c.id + '"><i style="--c:' + catColor(c.id) + '"></i>' + esc(c.name) + '</button>').join('') + '</div>' +
+    '<div class="row" id="gCats">' + outfitCats().map((c, i) => chip(c, i < 3)).join('') + '</div>' +
+    (extras.length ? '<div class="sub">Інше (лише облік) — можна додати до сітки вручну</div><div class="row" id="gCats2">' + extras.map(c => chip(c, false)).join('') + '</div>' : '') +
     '<button class="btn" id="gRandom">🎲 Обрати речі випадково</button>' +
     '<div id="gPick"></div><div class="error" id="gErr"></div><button class="btn primary" id="gCreate">Створити</button>');
   const picked = {};
-  const selected = () => [...body.querySelectorAll('#gCats .chip.on')].map(b => b.dataset.id);
+  const selected = () => [...body.querySelectorAll('#gCats .chip.on, #gCats2 .chip.on')].map(b => b.dataset.id);
   function drawPick() {
     const ids = selected(), n = ids.length;
     body.querySelector('#gPick').innerHTML = ids.map(cid => {
@@ -708,7 +717,7 @@ function newGridDialog() {
       drawPick();
     });
   }
-  body.querySelectorAll('#gCats .chip').forEach(b => b.onclick = () => { b.classList.toggle('on'); drawPick(); });
+  body.querySelectorAll('#gCats .chip, #gCats2 .chip').forEach(b => b.onclick = () => { b.classList.toggle('on'); drawPick(); });
   drawPick();
   body.querySelector('#gRandom').onclick = () => { const ids = selected(); Object.assign(picked, randomPick(ids, ids.length)); drawPick(); };
   body.querySelector('#gCreate').onclick = async () => {
@@ -797,12 +806,13 @@ $('dlg').addEventListener('close', () => { delete $('dlg').dataset.key; });
 
 // ---------- items (admin) ----------
 function renderItems() {
-  const cats = liveCats();
+  const cats = shownCats();
   const list = data.items.filter(it => (state.showDeleted ? it.deleted : !it.deleted) && (!state.catFilter || it.categoryId === state.catFilter))
     .sort((a, b) => cats.findIndex(c => c.id === a.categoryId) - cats.findIndex(c => c.id === b.categoryId) || String(b.createdAt).localeCompare(String(a.createdAt)));
   let html = '<button class="btn primary wide" data-act="addItem">＋ Додати річ</button><div style="height:12px"></div>';
   html += '<div class="chips"><button class="chip' + (!state.catFilter ? ' on' : '') + '" data-act="filter" data-id="">Усі</button>' +
-    cats.map(c => '<button class="chip' + (state.catFilter === c.id ? ' on' : '') + '" data-act="filter" data-id="' + c.id + '"><i style="--c:' + catColor(c.id) + '"></i>' +
+    cats.map((c, i) => (c.trackOnly && !(cats[i - 1] || {}).trackOnly ? '<span class="chips-sep"></span>' : '') +
+      '<button class="chip' + (state.catFilter === c.id ? ' on' : '') + (c.trackOnly ? ' extra' : '') + '" data-act="filter" data-id="' + c.id + '"><i style="--c:' + catColor(c.id) + '"></i>' +
       esc(c.name) + ' <span class="muted">' + data.items.filter(i => i.categoryId === c.id && !i.deleted).length + '</span></button>').join('') + '</div>';
   if (state.showDeleted) html += '<div class="row" style="justify-content:space-between;margin-bottom:10px"><b>Видалені речі</b><button class="btn small" data-act="toggleDeleted">Сховати</button></div>';
   html += list.length ? '<div class="tiles">' + list.map(it => '<button class="tile" data-act="editItem" data-id="' + it.id + '">' + itemPic(it, 300) +
@@ -821,15 +831,22 @@ function renderItems() {
   return html;
 }
 
+/** <option>s for the item's category: outfit categories, then the track-only ones in their own group. */
+function catOptions(selectedId, extra) {
+  const opt = c => '<option value="' + c.id + '"' + (c.id === selectedId ? ' selected' : '') + '>' + esc(c.name) + '</option>';
+  const extras = extraCats();
+  return outfitCats().map(opt).join('') + (extra ? opt(extra) : '') +
+    (extras.length ? '<optgroup label="Інше (лише облік)">' + extras.map(opt).join('') + '</optgroup>' : '');
+}
+
 function itemDialog(id, defaultCat) {
   const it = id ? byId(data.items, id) : null;
-  const draft = { categoryId: it ? it.categoryId : (defaultCat || state.catFilter || (liveCats()[0] || {}).id), name: it ? it.name : '', photo: null };
+  const draft = { categoryId: it ? it.categoryId : (defaultCat || state.catFilter || (shownCats()[0] || {}).id), name: it ? it.name : '', photo: null };
   const returnToReplace = !!defaultCat && state.sel >= 0;
   const body = openDialog(it ? 'Річ' : 'Нова річ', '<div class="item-photo" id="iPic"></div>' +
     '<button class="btn" id="iPhoto">📷 ' + (it && it.fileId ? 'Змінити фото' : 'Зробити або обрати фото') + '</button>' +
     '<label>Назва<input class="field" id="iName" placeholder="Напр. Сірий светр" value="' + esc(draft.name) + '"></label>' +
-    '<label>Категорія<select class="field" id="iCat">' + liveCats().concat(it && !liveCats().some(c => c.id === it.categoryId) ? [byId(data.categories, it.categoryId)] : [])
-      .filter(Boolean).map(c => '<option value="' + c.id + '"' + (c.id === draft.categoryId ? ' selected' : '') + '>' + esc(c.name) + '</option>').join('') + '</select></label>' +
+    '<label>Категорія<select class="field" id="iCat">' + catOptions(draft.categoryId, it && !liveCats().some(c => c.id === it.categoryId) ? byId(data.categories, it.categoryId) : null) + '</select></label>' +
     (it ? '' : '<div class="muted" style="font-size:13px">Фото можна додати пізніше — поки що буде тимчасова картинка.</div>') +
     '<button class="btn primary" id="iSave">Зберегти</button>' +
     (it ? '' : '<button class="btn" id="iSaveMore">Зберегти й додати ще</button>') +
@@ -866,19 +883,34 @@ function itemDialog(id, defaultCat) {
   };
 }
 
+/** Common categories offered in Категорії when missing; all track-only (they don't fit the outerwear/top/bottom grid). */
+const SUGGESTED_CATS = ['Сукні та комбінезони', 'Костюми', 'Спортивний одяг', 'Домашній одяг', 'Білизна', 'Шкарпетки та колготки', 'Купальники',
+  'Головні убори', 'Шарфи та хустки', 'Рукавички', 'Сумки', 'Рюкзаки', 'Ремені', 'Прикраси', 'Годинники', 'Окуляри', 'Краватки', 'Парасольки'];
+const sameName = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+
 function categoriesDialog() {
   const cats = data.categories.slice().sort((a, b) => a.order - b.order);
+  const missing = SUGGESTED_CATS.filter(n => !cats.some(c => !c.deleted && sameName(c.name, n)));
   const body = openDialog('Категорії', '<div class="list">' + cats.map((c, i) =>
     '<div class="list-row"><i style="width:12px;height:12px;border-radius:50%;flex:none;background:' + catColor(c.id) + '"></i>' +
     '<input class="field" data-id="' + c.id + '" value="' + esc(c.name) + '"' + (c.deleted ? ' disabled' : '') + '>' +
+    '<button class="btn small' + (c.trackOnly ? '' : ' on') + '" data-track="' + c.id + '"' + (c.deleted ? ' disabled' : '') +
+      ' title="' + (c.trackOnly ? 'Лише облік' : 'Для образів') + '">' + (c.trackOnly ? '📦' : '▦') + '</button>' +
     '<button class="btn small" data-up="' + i + '"' + (i ? '' : ' disabled') + '>↑</button>' +
     '<button class="btn small' + (c.deleted ? '' : ' danger') + '" data-del="' + c.id + '">' + (c.deleted ? '↺' : '✕') + '</button></div>').join('') + '</div>' +
-    '<div class="list-row"><input class="field" id="cNew" placeholder="Нова категорія, напр. Аксесуари"><button class="btn" id="cAdd">Додати</button></div>' +
+    (missing.length ? '<div class="sub">Додати одним дотиком (лише облік):</div><div class="row">' +
+      missing.map(n => '<button class="chip extra" data-suggest="' + esc(n) + '">＋ ' + esc(n) + '</button>').join('') +
+      (missing.length > 1 ? '<button class="chip" id="cAddAll">＋ Усі (' + missing.length + ')</button>' : '') + '</div>' : '') +
+    '<div class="list-row"><input class="field" id="cNew" placeholder="Своя категорія, напр. Сережки"><button class="btn" id="cAdd">Додати</button></div>' +
+    '<label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type="checkbox" id="cTrack" style="width:18px;height:18px;margin:0"> Лише облік (сумки, прикраси, шарфи…)</label>' +
+    '<div class="muted" style="font-size:13px">▦ — для образів: такі категорії обираються для нових сіток. 📦 — лише облік: речі зберігаються в «Речах», ' +
+    'а до сітки категорію можна додати вручну. Торкніться, щоб перемкнути.</div>' +
     '<div class="muted" style="font-size:13px">Колір категорії — мітка на фото. Видалена категорія зникає з вибору, речі в ній залишаються.</div>');
   const saveCat = async c => {
     try { upsertLocal('categories', 'id', await api('saveCategory', { category: c })); render(); categoriesDialog(); } catch (e) { /* toast shown */ }
   };
   body.querySelectorAll('input[data-id]').forEach(inp => inp.onchange = () => inp.value.trim() && saveCat({ id: inp.dataset.id, name: inp.value.trim() }));
+  body.querySelectorAll('[data-track]').forEach(b => b.onclick = () => saveCat({ id: b.dataset.track, trackOnly: !byId(data.categories, b.dataset.track).trackOnly }));
   body.querySelectorAll('[data-del]').forEach(b => b.onclick = () => saveCat({ id: b.dataset.del, deleted: !byId(data.categories, b.dataset.del).deleted }));
   body.querySelectorAll('[data-up]').forEach(b => b.onclick = async () => {
     const i = Number(b.dataset.up), a = cats[i - 1], c = cats[i];
@@ -887,7 +919,22 @@ function categoriesDialog() {
       upsertLocal('categories', 'id', x); upsertLocal('categories', 'id', y); render(); categoriesDialog();
     } catch (e) { /* toast shown */ }
   });
-  body.querySelector('#cAdd').onclick = () => { const v = body.querySelector('#cNew').value.trim(); if (v) saveCat({ name: v }); };
+  // A suggested name that matches a deleted category restores it instead of adding a duplicate.
+  const addSuggested = name => {
+    const old = cats.find(c => c.deleted && sameName(c.name, name));
+    return api('saveCategory', { category: old ? { id: old.id, deleted: false } : { name, trackOnly: true } }).then(c => upsertLocal('categories', 'id', c));
+  };
+  body.querySelectorAll('[data-suggest]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { await addSuggested(b.dataset.suggest); render(); categoriesDialog(); } catch (e) { b.disabled = false; }
+  });
+  const all = body.querySelector('#cAddAll');
+  if (all) all.onclick = async () => {
+    body.querySelectorAll('[data-suggest], #cAddAll').forEach(b => b.disabled = true);
+    try { for (const n of missing) await addSuggested(n); toast('Додано: ' + missing.length); } catch (e) { /* toast shown */ }
+    render(); categoriesDialog();
+  };
+  body.querySelector('#cAdd').onclick = () => { const v = body.querySelector('#cNew').value.trim(); if (v) saveCat({ name: v, trackOnly: body.querySelector('#cTrack').checked }); };
 }
 
 function rejectedDialog() {
