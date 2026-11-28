@@ -433,11 +433,14 @@
   async function showFull(c) {
     const el = document.createElement('div');
     el.className = 'full';
+    el.setAttribute('style', cardStyle(c));
     const canUse = c.kind === 'single' && !c.usedAt;
-    el.innerHTML = '<div class="full-top"><h2>' + h(c.title || codec.label(c.format)) + '</h2><button class="icon" data-x aria-label="Close">' + ICON.close + '</button></div>' +
-      '<div class="full-code">' + svgSlot(c) + '</div>' +
-      (c.text ? '<div class="full-txt mono">' + h(c.text) + '</div>' : '') +
-      (canUse ? '<div class="full-foot" style="' + cardStyle(c) + '"><button class="cc-btn" data-u>Mark as used</button></div>' : '');
+    const kind = c.kind === 'single' ? (c.usedAt ? '<span class="kind used">Used</span>' : '<span class="kind">Single-use</span>') : '';
+    el.innerHTML = '<div class="full-top"><h2>' + h(c.title || codec.label(c.format)) + '</h2>' + kind +
+      '<button class="icon" data-x aria-label="Close">' + ICON.close + '</button></div>' +
+      '<div class="full-code"><div class="full-box">' + svgSlot(c) + (c.text ? '<div class="full-txt mono">' + h(c.text) + '</div>' : '') + '</div></div>' +
+      (c.note ? '<div class="full-note">' + h(c.note) + '</div>' : '') +
+      (canUse ? '<div class="full-foot"><button class="cc-btn" data-u>Mark as used</button></div>' : '');
     document.body.appendChild(el);
     fillSlots(el, [c]);
     let lock = null;
