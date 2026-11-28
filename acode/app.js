@@ -9,7 +9,8 @@
 
   // ---------- codec ----------
   ZXingWASM.prepareZXingModule({
-    overrides: { locateFile: (path, prefix) => path.endsWith('.wasm') ? new URL('vendor/' + path, location.href).href : prefix + path },
+    overrides: { locateFile: (path, prefix) => path.endsWith('.wasm')
+      ? new URL('vendor/' + path + '?v=' + encodeURIComponent(window.ACODE_VERSION || 'dev'), location.href).href : prefix + path },
   });
   const codec = ACodeCodec(ZXingWASM);
 
@@ -910,6 +911,13 @@
   Store.on(route);
   ACodeStore.init({ clientId: (window.ACODE_CONFIG || {}).clientId, remote: window.ACODE_MOCK_REMOTE });
   route();
-  if ('serviceWorker' in navigator && window.isSecureContext && !window.ACODE_MOCK_REMOTE) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && window.isSecureContext && !window.ACODE_MOCK_REMOTE) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    // A new version was installed while this one runs: offer to switch (never reload by surprise).
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController) toast('A new version of ACode is ready', 'Reload', () => location.reload(), 30000);
+    });
+  }
   window.ACODE = { openAdd, openEditor, processFiles, openSettings, showFull, openMenu, Store, codec, ui, updateMain };
 })();

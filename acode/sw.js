@@ -1,11 +1,18 @@
-// App shell cache. Google APIs (cross-origin) are never cached here; code photos are kept by the
-// app itself in the "acode-images" cache, which this worker leaves alone.
-const CACHE = 'acode-shell-20261129002946';
-const SHELL = ['./', './index.html', './app.js', './sync.js', './codec.js', './config.js', './manifest.webmanifest',
-  './icon-192.png', './icon-512.png', './privacy.html', './vendor/zxing-full.js', './vendor/zxing_full.wasm'];
+// App shell cache. scripts/publish.sh stamps VERSION (here, in index.html's ?v= links and the cache
+// name), so a page and its scripts always come from the same version:
+//   - the page (index.html) comes from the network first and from the cache only offline;
+//   - scripts and the .wasm are requested with ?v=<version>, so the cache holds one exact copy per
+//     version and a new page never runs with old scripts.
+// Google APIs (cross-origin) are never cached here; code photos are kept by the app itself in the
+// "acode-images" cache, which this worker leaves alone.
+const VERSION = '20261129003619';
+const CACHE = 'acode-shell-' + VERSION;
+const V = '?v=' + VERSION;
+const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './privacy.html',
+  './config.js' + V, './codec.js' + V, './sync.js' + V, './app.js' + V, './vendor/zxing-full.js' + V, './vendor/zxing_full.wasm' + V];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -14,17 +21,30 @@ self.addEventListener('activate', e => {
     .then(() => self.clients.claim()));
 });
 
-// Cache first, refreshed in the background: the app opens instantly and offline, and a new version
-// shows up on the next launch.
 self.addEventListener('fetch', e => {
-  const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
+  const req = e.request;
+  const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+  const page = req.mode === 'navigate' || /\/(index\.html)?$/.test(url.pathname);
   e.respondWith(caches.open(CACHE).then(async cache => {
-    const cached = await cache.match(e.request, { ignoreSearch: true });
-    const refresh = fetch(e.request)
-      .then(res => { if (res.ok) cache.put(e.request, res.clone()); return res; })
-      .catch(() => null);
-    if (cached) { e.waitUntil(refresh); return cached; }
-    return (await refresh) || (await cache.match('./index.html')) || Response.error();
+    if (page) {
+      try {
+        const res = await fetch(req, { cache: 'no-cache' });
+        if (res.ok) cache.put('./index.html', res.clone());
+        return res;
+      } catch (err) {
+        return (await cache.match('./index.html')) || Response.error();
+      }
+    }
+    // Versioned files: exact match (query included), else network, then keep it.
+    const hit = await cache.match(req);
+    if (hit) return hit;
+    try {
+      const res = await fetch(req);
+      if (res.ok) cache.put(req, res.clone());
+      return res;
+    } catch (err) {
+      return (await cache.match(req, { ignoreSearch: true })) || Response.error();
+    }
   }));
 });
