@@ -5,7 +5,7 @@
 //     version and a new page never runs with old scripts.
 // Google APIs (cross-origin) are never cached here; code photos are kept by the app itself in the
 // "acode-images" cache, which this worker leaves alone.
-const VERSION = '20261129003619';
+const VERSION = '20261129003926';
 const CACHE = 'acode-shell-' + VERSION;
 const V = '?v=' + VERSION;
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './privacy.html',

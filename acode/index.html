@@ -221,10 +221,13 @@
   .full-top .icon { color: var(--on-bg); }
   .full-top .kind { flex: none; }
   .full-code { flex: 1; display: grid; place-items: center; min-height: 0; padding: 12px 0; }
-  .full-box { background: #fff; color: #000; border-radius: 22px; padding: 18px; box-shadow: 0 6px 24px rgba(0,0,0,.18);
-    max-width: 100%; max-height: 100%; overflow: auto; }
-  .full-box .svg { width: min(84vw, 62vh); }
-  .full-box .svg.linear { width: min(88vw, 900px); }
+  /* The box takes the available width (never more), the code fills the box. Square codes are also
+     limited by the screen height so they fit with the title and buttons. */
+  .full-code { width: 100%; }
+  .full-box { box-sizing: border-box; width: 100%; max-width: calc(62vh + 36px); background: #fff; color: #000; border-radius: 22px;
+    padding: 18px; box-shadow: 0 6px 24px rgba(0,0,0,.18); overflow: hidden; }
+  .full-box:has(.svg.linear) { max-width: 900px; }
+  .full-box .svg, .full-box .svg.linear { width: 100%; max-width: 100%; }
   .full-box svg { width: 100%; height: auto; display: block; }
   .full-txt { text-align: center; font-size: 17px; letter-spacing: .08em; overflow-wrap: anywhere; max-height: 22vh; overflow: auto; margin-top: 12px; color: #222; }
   .full-note { text-align: center; font-size: 15px; opacity: .85; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -255,12 +258,12 @@
 <input type="file" id="pickPhoto" accept="image/*" capture="environment" hidden>
 <input type="file" id="pickFiles" accept="image/*" multiple hidden>
 <!-- ?v=… is stamped by scripts/publish.sh: every page load uses files from one and the same version. -->
-<script>window.ACODE_VERSION = '20261129003619';</script>
-<script src="config.js?v=20261129003619"></script>
-<script src="vendor/zxing-full.js?v=20261129003619"></script>
-<script src="codec.js?v=20261129003619"></script>
-<script src="sync.js?v=20261129003619"></script>
-<script src="app.js?v=20261129003619"></script>
+<script>window.ACODE_VERSION = '20261129003926';</script>
+<script src="config.js?v=20261129003926"></script>
+<script src="vendor/zxing-full.js?v=20261129003926"></script>
+<script src="codec.js?v=20261129003926"></script>
+<script src="sync.js?v=20261129003926"></script>
+<script src="app.js?v=20261129003926"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 </body>
 </html>
