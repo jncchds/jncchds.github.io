@@ -245,6 +245,8 @@
   function statusHtml() {
     if (!Store.user) return ''; // local only
     const waiting = Store.outbox.length;
+    if (Store.conflicts.length && Store.status !== 'auth') return '<button class="pill warn" id="conflicts"><span class="dot"></span>' +
+      Store.conflicts.length + (Store.conflicts.length === 1 ? ' conflict' : ' conflicts') + '</button>';
     if (Store.status === 'auth') return '<button class="pill act" id="reauth">' + ICON.google.replace('width="20" height="20"', 'width="14" height="14"') + 'Sign in to sync</button>';
     if (Store.status === 'syncing') return '<span class="pill"><span class="spinner" style="width:12px;height:12px;border-width:2px"></span>Syncing</span>';
     if (Store.status === 'offline') return '<span class="pill warn"><span class="dot"></span>Offline' + (waiting ? ' · ' + waiting + ' waiting' : '') + '</span>';
@@ -275,6 +277,8 @@
     $('#status').innerHTML = statusHtml();
     const re = $('#reauth');
     if (re) re.onclick = () => ACodeStore.signIn('').catch(e => toast(e.message || String(e)));
+    const cf = $('#conflicts');
+    if (cf) cf.onclick = openConflicts;
     const se = $('#syncErr');
     if (se) se.onclick = () => sheetMessage('Sync problem', Store.error || 'Unknown error', 'Try again', () => ACodeStore.sync());
     const all = visibleCodes();
@@ -784,6 +788,64 @@
         if (isNew) { ui.filter = ui.filter === 'used' ? 'active' : ui.filter; toast('Saved'); }
       };
     });
+  }
+
+  // ---------- conflicts (several devices on one Drive copy) ----------
+  const FIELD_LABELS = { title: 'Title', kind: 'Type', bg: 'Surrounding colour', accent: 'Accent colour', note: 'Note',
+    usedAt: 'Used', imageId: 'Original image', content: 'Code' };
+  function valueHtml(field, v) {
+    if (field === 'bg' || field === 'accent') return validHex(v) ? '<span class="sw" style="--c:' + v + ';width:18px;height:18px;display:inline-block;vertical-align:-4px"></span> ' + h(v) : '—';
+    if (field === 'usedAt') return v ? 'used ' + h(fmtDate(v)) : 'not used';
+    if (field === 'kind') return v === 'single' ? 'single-use' : 'permanent';
+    if (field === 'imageId') return v ? 'an image' : 'no image';
+    if (field === 'content') return v ? h(codec.label(v.format)) + ': <span class="mono">' + h(String(v.text).slice(0, 60)) + '</span>' : '—';
+    return v ? '“' + h(String(v).slice(0, 80)) + '”' : 'empty';
+  }
+  function conflictHtml(k) {
+    const t = '<b>' + h(k.title || 'A code') + '</b>';
+    const from = h(k.otherFrom || 'another device');
+    let text = '', acts = '';
+    if (k.type === 'field') {
+      text = t + ' · ' + h(FIELD_LABELS[k.field] || k.field) + ' was changed on both devices. Kept the newer ' + valueHtml(k.field, k.kept) +
+        '; the other (' + from + ') was ' + valueHtml(k.field, k.other) + '.';
+      acts = '<button class="btn small" data-k="other">Use the other</button>';
+    } else if (k.type === 'deleted') {
+      text = t + ' was deleted on ' + from + ', so the changes made here were not applied.';
+      acts = '<button class="btn small" data-k="restore">Restore it</button>';
+    } else if (k.type === 'kept') {
+      text = t + ' was changed on ' + from + ' after you deleted it here, so it was kept.';
+      acts = '<button class="btn small danger" data-k="delete">Delete anyway</button>';
+    } else if (k.type === 'restored') {
+      text = t + ' was deleted on ' + from + ', but it was edited here afterwards, so it was brought back.';
+      acts = '<button class="btn small danger" data-k="delete">Delete it</button>';
+    }
+    return '<div class="conflict" data-cid="' + h(k.cid) + '"><div>' + text + '</div><div class="row" style="margin-top:8px">' + acts +
+      '<button class="btn small" data-k="ok">OK</button></div></div>';
+  }
+  function openConflicts() {
+    const s = sheet(head('Sync conflicts') + '<p class="muted" style="margin-top:0;font-size:14px">Changes made on several devices at once were merged automatically. Check these and switch where needed.</p>' +
+      '<div class="list" id="cfList"></div><div class="actions"><button class="btn" id="cfAll">Dismiss all</button></div>');
+    const draw = () => {
+      if (!Store.conflicts.length) { s.close(); return; }
+      $('#cfList', s.el).innerHTML = Store.conflicts.map(conflictHtml).join('');
+    };
+    draw();
+    $('#cfAll', s.el).onclick = () => { Store.conflicts.slice().forEach(k => ACodeStore.dismissConflict(k.cid)); s.close(); };
+    $('#cfList', s.el).onclick = e => {
+      const b = e.target.closest('[data-k]');
+      if (!b) return;
+      const k = Store.conflicts.find(x => x.cid === b.closest('[data-cid]').dataset.cid);
+      if (!k) return;
+      const cur = Store.codes.find(c => c.id === k.codeId);
+      const act = b.dataset.k;
+      if (act === 'other' && cur) {
+        const patch = k.field === 'content' ? k.other : { [k.field]: k.other };
+        ACodeStore.saveCode(Object.assign({}, cur, patch));
+      } else if (act === 'restore' && k.code) ACodeStore.saveCode(Object.assign({}, k.code, { deletedAt: '' }), null, { restore: true });
+      else if (act === 'delete' && cur) ACodeStore.removeCode(cur.id);
+      ACodeStore.dismissConflict(k.cid);
+      draw();
+    };
   }
 
   // ---------- settings ----------

@@ -1,6 +1,6 @@
 // App shell cache. Google APIs (cross-origin) are never cached here; code photos are kept by the
 // app itself in the "acode-images" cache, which this worker leaves alone.
-const CACHE = 'acode-shell-20261128185131';
+const CACHE = 'acode-shell-20261128220640';
 const SHELL = ['./', './index.html', './app.js', './sync.js', './codec.js', './config.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './privacy.html', './vendor/zxing-full.js', './vendor/zxing_full.wasm'];
 

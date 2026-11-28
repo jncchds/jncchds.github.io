@@ -9,6 +9,7 @@
  *
  * While synced, changes go to an outbox first and are sent when there is a connection and a token;
  * linking queues the whole device library, so it merges with what's already in that Drive.
+ * Several devices can share one Drive copy: see "several devices" below for the conflict rules.
  */
 (function () {
   'use strict';
@@ -16,7 +17,7 @@
   const FOLDER_NAME = 'ACode data', IMAGES_NAME = 'images', SHEET_NAME = 'ACode';
   const FOLDER_MIME = 'application/vnd.google-apps.folder', SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
   const COLUMNS = ['id', 'title', 'kind', 'format', 'text', 'bytes', 'recipe', 'bg', 'accent', 'imageId', 'note',
-    'createdAt', 'updatedAt', 'usedAt'];
+    'createdAt', 'updatedAt', 'usedAt', 'deletedAt', 'updatedBy'];
   const SETTINGS_COLUMNS = ['key', 'value'];
   const DEFAULT_SETTINGS = { retentionDays: '30' };
   const DRIVE = 'https://www.googleapis.com/drive/v3', UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
@@ -139,6 +140,14 @@
           return o;
         }).filter(o => o[head[0]]) };
       },
+      /** One row as an object by header (fresh from the sheet). */
+      async row(tab, n, head) {
+        const v = (await json('GET', SHEETS + '/' + ids.sheet + '/values/' + range(tab, 'A' + n + ':Z' + n) + '?valueRenderOption=UNFORMATTED_VALUE')).values;
+        const r = (v && v[0]) || [];
+        const o = { _row: n };
+        head.forEach((h, j) => { o[h] = r[j] == null ? '' : String(r[j]); });
+        return o;
+      },
       async cell(tab, a1) {
         const v = (await json('GET', SHEETS + '/' + ids.sheet + '/values/' + range(tab, a1))).values;
         return v && v[0] ? String(v[0][0]) : '';
@@ -182,8 +191,15 @@
     try { recipe = r.recipe ? JSON.parse(r.recipe) : {}; } catch (e) {}
     return { id: r.id, title: r.title, kind: r.kind === 'single' ? 'single' : 'permanent', format: r.format, text: r.text,
       bytes: r.bytes, recipe, bg: r.bg, accent: r.accent, imageId: r.imageId, note: r.note,
-      createdAt: r.createdAt, updatedAt: r.updatedAt, usedAt: r.usedAt };
+      createdAt: r.createdAt, updatedAt: r.updatedAt, usedAt: r.usedAt, deletedAt: r.deletedAt || '', updatedBy: r.updatedBy || '' };
   }
+  /** A code as a row object (strings, recipe as JSON), like the ones read() returns. */
+  function rowObj(c) {
+    const o = {};
+    COLUMNS.forEach(h => { o[h] = h === 'recipe' ? JSON.stringify(c.recipe || {}) : c[h] == null ? '' : String(c[h]); });
+    return o;
+  }
+  const live = rows => rows.map(codeFromRow).filter(c => !c.deletedAt);
   function rowFromCode(c, head) {
     return head.map(h => {
       if (h === 'recipe') return JSON.stringify(c.recipe || {});
@@ -199,7 +215,8 @@
     codes: [],
     settings: Object.assign({}, DEFAULT_SETTINGS),
     outbox: [],
-    status: 'idle',      // idle | syncing | offline | auth | error | nosetup
+    conflicts: [],       // resolved automatically, listed for review (see merge3)
+    status: 'idle',     // idle | syncing | offline | auth | error | nosetup
     error: '',
     lastSync: '',
     remote: null,
@@ -214,8 +231,10 @@
     ls.set(userKey('settings'), Store.settings);
     ls.set(userKey('outbox'), Store.outbox);
     ls.set(userKey('lastSync'), Store.lastSync);
+    ls.set(userKey('conflicts'), Store.conflicts);
   }
   function loadLocal() {
+    Store.conflicts = ls.get(userKey('conflicts')) || [];
     Store.codes = ls.get(userKey('codes')) || [];
     Store.settings = Object.assign({}, DEFAULT_SETTINGS, ls.get(userKey('settings')) || {});
     Store.outbox = ls.get(userKey('outbox')) || [];
@@ -266,7 +285,7 @@
       Store.outbox = [];
       const localImgs = new Set(Store.codes.map(c => c.imageId).filter(id => id && id.startsWith('local-')));
       localImgs.forEach(id => Store.outbox.push({ t: 'img', localId: id, name: id + '.jpg' }));
-      Store.codes.forEach(c => Store.outbox.push({ t: 'put', code: c }));
+      Store.codes.forEach(c => Store.outbox.push({ t: 'put', code: c, base: null }));
       Object.keys(Store.settings).forEach(k => { if (Store.settings[k] !== DEFAULT_SETTINGS[k]) Store.outbox.push({ t: 'set', key: k, value: Store.settings[k] }); });
     }
     Store.user = u;
@@ -304,7 +323,13 @@
   function enqueue(op) {
     if (!Store.user) { persist(); Store.emit(); return; } // local only: nothing to send
     if (op.t === 'img') { Store.outbox.push(op); persist(); return; }
-    if (op.t === 'put' || op.t === 'del') Store.outbox = Store.outbox.filter(o => !(o.t === 'put' && o.code.id === (op.code ? op.code.id : op.id)));
+    if (op.t === 'put' || op.t === 'del') {
+      // Only the latest change of a code is sent, merged against the oldest base (what the sheet had).
+      const id = op.code ? op.code.id : op.id;
+      const earlier = Store.outbox.find(o => o.t === 'put' && o.code.id === id);
+      if (earlier) op.base = earlier.base || null;
+      Store.outbox = Store.outbox.filter(o => !(o.t === 'put' && o.code.id === id));
+    }
     if (op.t === 'set') Store.outbox = Store.outbox.filter(o => !(o.t === 'set' && o.key === op.key));
     Store.outbox.push(op);
     persist();
@@ -341,12 +366,14 @@
       const settings = await Store.remote.read('Settings');
       Store.settings = Object.assign({}, DEFAULT_SETTINGS);
       settings.rows.forEach(r => { Store.settings[r.key] = r.value; });
-      Store.codes = overlay(codes.rows.map(codeFromRow));
+      Store.codes = overlay(live(codes.rows));
       applyRetention();
       if (Store.outbox.length) {
         await push(await Store.remote.read('Codes'));
-        Store.codes = overlay((await Store.remote.read('Codes')).rows.map(codeFromRow));
+        codes = await Store.remote.read('Codes');
+        Store.codes = overlay(live(codes.rows));
       }
+      await purgeTombstones(codes);
       Store.lastSync = nowIso();
       Store.status = 'idle';
       persist();
@@ -360,6 +387,17 @@
     Store.emit();
   }
 
+  /** Removes tombstone rows older than TOMBSTONE_DAYS (bottom up, each checked by id first). */
+  async function purgeTombstones(sheet) {
+    const limit = new Date(Date.now() - TOMBSTONE_DAYS * 86400000).toISOString();
+    const old = sheet.rows.filter(r => r.deletedAt && r.deletedAt < limit).sort((a, b) => b._row - a._row);
+    if (!old.length) return;
+    const idCol = String.fromCharCode(65 + sheet.head.indexOf('id'));
+    for (const r of old) {
+      if (await Store.remote.cell('Codes', idCol + r._row) === r.id) await Store.remote.deleteRow('Codes', r._row);
+    }
+  }
+
   /** Server codes with the still-queued local changes applied (edits made while a sync ran). */
   function overlay(codes) {
     Store.outbox.forEach(op => {
@@ -371,6 +409,70 @@
     return codes;
   }
 
+  // ---------- several devices on one Drive copy ----------
+  //
+  // Every local change is queued with its *base*: the code as this device last saw it from the
+  // sheet. Before writing, the current row is read again:
+  //   - row unchanged since the base (same updatedAt): the change is written as is;
+  //   - row changed by another device: 3-way merge per field. Fields only one side changed are
+  //     taken from that side; a field both sides changed differently goes to the newer edit, and
+  //     the other value is kept in Store.conflicts, so the user can switch to it;
+  //   - deletes leave a tombstone (deletedAt) instead of removing the row, so a device that was
+  //     offline can tell "deleted elsewhere" from "new". An edit newer than the delete brings the
+  //     code back; an older one is dropped (and listed as a conflict, with Restore). A delete of a
+  //     code that another device has edited since is not carried out (listed as a conflict).
+  //   - tombstones older than TOMBSTONE_DAYS are removed from the sheet.
+  const MERGE_FIELDS = ['title', 'kind', 'format', 'text', 'bytes', 'recipe', 'bg', 'accent', 'imageId', 'note', 'usedAt'];
+  const TOMBSTONE_DAYS = 60;
+  const sameVal = (f, a, b) => f === 'recipe' ? JSON.stringify(a || {}) === JSON.stringify(b || {}) : String(a == null ? '' : a) === String(b == null ? '' : b);
+
+  /** 3-way merge of a code; returns {code, conflicts: [{field, kept, other}]}. */
+  function merge3(base, mine, theirs) {
+    const mineNewer = String(mine.updatedAt) >= String(theirs.updatedAt);
+    const out = Object.assign({}, theirs), conflicts = [];
+    for (const f of MERGE_FIELDS) {
+      const m = !sameVal(f, mine[f], base[f]), t = !sameVal(f, theirs[f], base[f]);
+      if (m && !t) out[f] = mine[f];
+      else if (m && t && !sameVal(f, mine[f], theirs[f])) {
+        out[f] = mineNewer ? mine[f] : theirs[f];
+        conflicts.push({ field: f, kept: out[f], other: mineNewer ? theirs[f] : mine[f], otherFrom: mineNewer ? (theirs.updatedBy || 'another device') : 'this device' });
+      }
+    }
+    // Content fields travel together: a code is never half one version, half another.
+    const content = ['format', 'text', 'bytes', 'recipe'];
+    const pick = (src) => { const o = {}; content.forEach(f => { o[f] = src[f]; }); return o; };
+    if (content.some(f => !sameVal(f, out[f], mine[f])) && content.some(f => !sameVal(f, out[f], theirs[f]))) {
+      const src = mineNewer ? mine : theirs, oth = mineNewer ? theirs : mine;
+      content.forEach(f => { out[f] = src[f]; });
+      for (let i = conflicts.length - 1; i >= 0; i--) if (content.includes(conflicts[i].field)) conflicts.splice(i, 1);
+      conflicts.push({ field: 'content', kept: pick(src), other: pick(oth), otherFrom: mineNewer ? (theirs.updatedBy || 'another device') : 'this device' });
+    }
+    out.updatedAt = nowIso();
+    out.updatedBy = device().name;
+    return { code: out, conflicts };
+  }
+
+  function addConflict(c) {
+    Store.conflicts = [Object.assign({ cid: newId('k'), at: nowIso() }, c)].concat(Store.conflicts).slice(0, 50);
+  }
+  function dismissConflict(cid) {
+    Store.conflicts = Store.conflicts.filter(c => c.cid !== cid);
+    persist(); Store.emit();
+  }
+
+  /** A name for this device, written into updatedBy so conflicts can say where a change came from. */
+  function device() {
+    let d = ls.get('device');
+    if (!d) {
+      const ua = navigator.userAgent;
+      const os = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iPhone/iPad' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : 'device';
+      const br = /Edg\//.test(ua) ? 'Edge' : /Firefox/.test(ua) ? 'Firefox' : /Chrome|CriOS/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : 'browser';
+      d = { id: newId('d'), name: br + ' on ' + os };
+      ls.set('device', d);
+    }
+    return d;
+  }
+
   /** Sends the outbox in order; stops at the first failure (the rest stays queued). */
   async function push(sheet) {
     let head = sheet.head;
@@ -380,14 +482,29 @@
     }
     const rows = sheet.rows;
     const idCol = String.fromCharCode(65 + head.indexOf('id'));
-    // The row may have moved (another device deleted rows): check the id cell before touching it.
+    // The current row, read again right before writing (another device may have changed or moved it).
     const rowOf = async id => {
-      const r = rows.find(x => x.id === id);
+      let r = rows.find(x => x.id === id);
+      if (r && await Store.remote.cell('Codes', idCol + r._row) !== id) {
+        const fresh = await Store.remote.read('Codes');
+        rows.length = 0; fresh.rows.forEach(x => rows.push(x));
+        r = rows.find(x => x.id === id);
+      }
       if (!r) return null;
-      if (await Store.remote.cell('Codes', idCol + r._row) === id) return r;
-      const fresh = await Store.remote.read('Codes');
-      rows.length = 0; fresh.rows.forEach(x => rows.push(x));
-      return rows.find(x => x.id === id) || null;
+      const cur = await Store.remote.row('Codes', r._row, head);
+      if (cur.id !== id) return null;
+      Object.assign(r, cur);
+      return r;
+    };
+    const write = async (r, code) => {
+      const values = rowFromCode(code, head);
+      if (r) { await Store.remote.update('Codes', r._row, values); Object.assign(r, rowObj(code)); }
+      else rows.push(Object.assign({ _row: (await Store.remote.append('Codes', values)) || 0 }, rowObj(code)));
+    };
+    const setLocal = code => {
+      const i = Store.codes.findIndex(c => c.id === code.id);
+      if (code.deletedAt) { if (i >= 0) Store.codes.splice(i, 1); }
+      else if (i >= 0) Store.codes[i] = code; else Store.codes.unshift(code);
     };
     while (Store.outbox.length) {
       const op = Store.outbox[0];
@@ -405,19 +522,39 @@
           Store.outbox.forEach(o => { if (o.code && o.code.imageId === op.localId) o.code.imageId = ''; });
         }
       } else if (op.t === 'put') {
-        const r = await rowOf(op.code.id);
-        const values = rowFromCode(op.code, head);
-        if (r) await Store.remote.update('Codes', r._row, values);
+        const mine = Object.assign({}, op.code, { updatedBy: device().name, deletedAt: '' });
+        const r = await rowOf(mine.id);
+        const theirs = r && codeFromRow(r);
+        if (!r) await write(null, mine);
+        else if (theirs.deletedAt) {
+          if (String(mine.updatedAt) > String(theirs.deletedAt)) {
+            await write(r, mine); // edited after the delete: the code comes back
+            if (!op.restore) addConflict({ type: 'restored', codeId: mine.id, title: mine.title, otherFrom: theirs.updatedBy || 'another device' });
+          } else {
+            setLocal(Object.assign({}, mine, { deletedAt: theirs.deletedAt }));
+            addConflict({ type: 'deleted', codeId: mine.id, title: mine.title, code: mine, otherFrom: theirs.updatedBy || 'another device' });
+          }
+        } else if (!op.base) {
+          // No base (the device library was just linked to a Drive that already has this code): newer wins.
+          if (String(mine.updatedAt) > String(theirs.updatedAt)) await write(r, mine); else setLocal(theirs);
+        } else if (theirs.updatedAt === op.base.updatedAt) await write(r, mine);
         else {
-          const n = await Store.remote.append('Codes', values);
-          rows.push(Object.assign({ _row: n || 0 }, op.code));
+          const m = merge3(op.base, mine, theirs);
+          await write(r, m.code);
+          setLocal(m.code);
+          m.conflicts.forEach(c => addConflict(Object.assign({ type: 'field', codeId: mine.id, title: m.code.title }, c)));
         }
       } else if (op.t === 'del') {
         const r = await rowOf(op.id);
-        if (r) {
-          await Store.remote.deleteRow('Codes', r._row);
-          rows.splice(rows.indexOf(r), 1);
-          rows.forEach(x => { if (x._row > r._row) x._row--; });
+        const theirs = r && codeFromRow(r);
+        if (theirs && !theirs.deletedAt) {
+          if (op.base && theirs.updatedAt !== op.base.updatedAt) {
+            setLocal(theirs); // changed on another device since we last saw it: keep it
+            addConflict({ type: 'kept', codeId: theirs.id, title: theirs.title, otherFrom: theirs.updatedBy || 'another device' });
+            Store.outbox.shift(); persist();
+            continue;
+          }
+          await write(r, Object.assign({}, theirs, { deletedAt: op.at || nowIso(), updatedBy: device().name }));
         }
         if (op.imageId && !op.imageId.startsWith('local-')) await Store.remote.trash(op.imageId);
       } else if (op.t === 'trash') { // the photo of a code was replaced
@@ -443,7 +580,7 @@
   }
 
   // ----- public API used by the UI -----
-  function saveCode(code, imageBlob) {
+  function saveCode(code, imageBlob, opts) {
     const c = Object.assign({}, code);
     const prev = Store.codes.find(x => x.id === c.id);
     if (!c.id) { c.id = newId('c'); c.createdAt = nowIso(); }
@@ -460,7 +597,7 @@
       if (Store.user) Store.outbox.push({ t: 'img', localId, name: 'code-' + c.id + '.jpg' });
     }
     Store.codes = prev ? Store.codes.map(x => x.id === c.id ? c : x) : [c].concat(Store.codes);
-    enqueue({ t: 'put', code: c });
+    enqueue({ t: 'put', code: c, base: prev ? JSON.parse(JSON.stringify(prev)) : null, restore: !!(opts && opts.restore) });
     return c;
   }
   function removeCode(id, quiet) {
@@ -471,7 +608,7 @@
       images.remove(c.imageId);
       Store.outbox = Store.outbox.filter(o => !(o.t === 'img' && o.localId === c.imageId));
     } else if (c.imageId) images.remove(c.imageId);
-    enqueue({ t: 'del', id, imageId: c.imageId });
+    enqueue({ t: 'del', id, imageId: c.imageId, base: JSON.parse(JSON.stringify(c)), at: nowIso() });
     if (!quiet) Store.emit();
   }
   function setUsed(id, used) {
@@ -518,10 +655,12 @@
     Store.emit();
     if (Store.user) sync();
     window.addEventListener('online', () => scheduleSync(0));
+    // Pick up changes from other devices while the app is open.
+    setInterval(() => { if (Store.user && document.visibilityState === 'visible' && Store.status !== 'auth') sync(); }, 60000);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Store.user) scheduleSync(0); });
   }
 
   window.ACodeStore = { Store, init, signIn, signOut, sync, saveCode, removeCode, setUsed, setSetting, imageUrl,
-    hasToken: () => Store.remote && (Store.remote.kind !== 'google' || tokenValid()), newId,
+    hasToken: () => Store.remote && (Store.remote.kind !== 'google' || tokenValid()), newId, dismissConflict, merge3,
     canSync: () => !!Store.remote && (Store.remote.kind !== 'google' || !!Store.clientId) };
 })();
