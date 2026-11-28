@@ -230,7 +230,7 @@
       '<h1>ACode</h1><span id="status"></span><button class="avatar" id="account" aria-label="Settings and sync"></button></div>' +
       '<div class="filters" id="filters"></div></header>' +
       '<main><div id="searchBox" class="search hidden"><input class="field" id="search" type="search" placeholder="Search codes" autocomplete="off"></div>' +
-      '<div id="list"></div></main>' +
+      '<div id="list"></div><p class="fineprint" style="text-align:center;margin-top:28px"><a href="privacy.html">About ACode and privacy</a></p></main>' +
       '<button class="fab" id="add">' + ICON.plus + 'Add code</button>';
     $('#add').onclick = openAdd;
     $('#account').onclick = openSettings;
@@ -816,7 +816,7 @@
       '<button id="stSync">' + ICON.sync + 'Sync now' + (Store.lastSync ? '<span class="muted" style="font-size:13px;margin-left:auto">last ' + h(new Date(Store.lastSync).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })) + '</span>' : '') + '</button>' +
       '<button id="stOut" style="color:var(--err)">' + ICON.logout + 'Stop syncing</button></div>' +
       '<p class="fineprint">When you stop syncing, the codes stay on this device and in your Google Drive.</p>' : '') +
-      '<p class="fineprint"><a href="' + h(HOME_URL) + '" target="_blank" rel="noopener">ACode</a> · ' + Store.codes.length + ' codes on this device</p>');
+      '<p class="fineprint"><a href="' + h(HOME_URL) + '" target="_blank" rel="noopener">ACode</a> · <a href="privacy.html">Privacy</a> · ' + Store.codes.length + ' codes on this device</p>');
     const link = $('#stLink', s.el);
     if (link) link.onclick = () => {
       s.close();
