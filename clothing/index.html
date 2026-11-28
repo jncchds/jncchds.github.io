@@ -82,6 +82,9 @@
   .ph-note { font-size: 11px; color: var(--muted); }
   .pic.deleted { opacity: .35; filter: grayscale(1); }
   .pic.deleted::after { content: 'видалено'; position: absolute; inset: auto 0 6px; text-align: center; font-size: 11px; font-weight: 600; color: var(--err); }
+  .pic.off { opacity: .5; }
+  .pic.off::after { content: '🙈 сховано'; position: absolute; inset: auto 0 6px; text-align: center; font-size: 11px; font-weight: 600; color: var(--text); }
+  .small-pics .pic.off::after, .grid-card .pic.off::after { content: '🙈'; }
   .pic.empty { background: transparent; border: 2px dashed var(--line); display: grid; place-items: center; color: var(--muted); font-size: 26px; }
   .pic .tag { position: absolute; left: 6px; top: 6px; width: 10px; height: 10px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 2px var(--card); }
   .small-pics .ph-name { font-size: 10px; } .small-pics .ph-note { display: none; } .small-pics .pic { border-radius: 8px; }
@@ -137,6 +140,9 @@
   .chips-sep { flex: none; width: 1px; background: var(--line); margin: 4px 2px; }
   .sub { font-size: 13px; color: var(--muted); margin: 4px 0 -4px; }
   .chip i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--c); margin-right: 6px; }
+  .group { font-size: 13px; font-weight: 600; color: var(--muted); margin: 16px 2px 6px; }
+  .group:first-child { margin-top: 0; }
+  .tiles + .tiles { margin-top: 10px; }
   .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
   .tile { border: 0; background: none; padding: 0; text-align: left; display: grid; gap: 4px; }
   .tile .name { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -264,11 +270,13 @@ function plural(n, one, few, many) {
 function hash(s) { let h = 2166136261; for (const ch of s) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
 
 // ---------- data ----------
-// data: { categories, items, grids, outfits, worn, pwaUrl } as returned by `load`, cached on the device.
+// data: { categories, subcategories, items, grids, outfits, worn, pwaUrl } as returned by `load`, cached on the device.
 const readJSON = k => { try { return JSON.parse(store.get(k) || 'null'); } catch (e) { return null; } };
-let data = readJSON('data') || { categories: [], items: [], grids: [], outfits: [], worn: [] };
-const state = { token: store.get('token'), tab: store.get('tab') || 'today', gridId: null, sel: -1, hl: '', catFilter: '', showDeleted: false,
-  suggest: 0, busy: 0, offline: false };
+const emptyData = () => ({ categories: [], subcategories: [], items: [], grids: [], outfits: [], worn: [] });
+let data = Object.assign(emptyData(), readJSON('data') || {});
+// subFilter: '' all, a subcategory id, or '-' for items without one (only with catFilter set).
+const state = { token: store.get('token'), tab: store.get('tab') || 'today', gridId: null, sel: -1, hl: '', catFilter: '', subFilter: '',
+  showDeleted: false, showHidden: false, suggest: 0, busy: 0, offline: false };
 const previews = {}; // fileId -> data URL of a photo uploaded in this session (Drive thumbnails take a moment)
 
 function saveData() { store.set('data', JSON.stringify(data)); }
@@ -283,6 +291,39 @@ const catColor = id => {
   return 'var(--c' + ((i < 0 ? 0 : i) % 8) + ')';
 };
 const catName = id => (byId(data.categories, id) || {}).name || '';
+const collator = new Intl.Collator('uk', { sensitivity: 'base', numeric: true });
+const itemLabel = it => it.name || catName(it.categoryId);
+/** Live subcategories of a category, alphabetically. */
+const subsOf = cid => data.subcategories.filter(s => !s.deleted && s.categoryId === cid).sort((a, b) => collator.compare(a.name, b.name));
+/** The item's subcategory if it still applies (live and of the item's category), else null. */
+const liveSub = it => {
+  const s = it && it.subcategoryId ? byId(data.subcategories, it.subcategoryId) : null;
+  return s && !s.deleted && s.categoryId === it.categoryId ? s : null;
+};
+/** Put away (hidden subcategory, e.g. summer clothes in winter). Items without a subcategory are never hidden. */
+const isOff = it => !!(liveSub(it) || {}).hidden;
+/** Default item order: category (as in Речі), then subcategory (none first), then name, alphabetically. */
+function sortItems(list) {
+  const cats = shownCats();
+  const ci = id => { const i = cats.findIndex(c => c.id === id); return i < 0 ? 1e6 : i; };
+  const sn = it => (liveSub(it) || {}).name || '';
+  return list.slice().sort((a, b) => ci(a.categoryId) - ci(b.categoryId) || collator.compare(sn(a), sn(b)) || collator.compare(itemLabel(a), itemLabel(b)));
+}
+/** Sorted items as tiles, with a heading per subcategory (and per category when withCat). */
+function groupedTiles(list, tile, withCat) {
+  let html = '', key = null;
+  for (const it of sortItems(list)) {
+    const s = liveSub(it), k = (withCat ? it.categoryId : '') + '|' + (s ? s.id : '');
+    if (k !== key) {
+      if (key !== null) html += '</div>';
+      const title = [withCat ? esc(catName(it.categoryId)) : '', s ? esc(s.name) + (s.hidden ? ' <span title="сховано">🙈</span>' : '') : ''].filter(Boolean).join(' · ');
+      html += (title ? '<div class="group">' + title + '</div>' : '') + '<div class="tiles">';
+      key = k;
+    }
+    html += tile(it);
+  }
+  return key === null ? '' : html + '</div>';
+}
 const liveGrids = () => data.grids.filter(g => !g.deleted);
 const outfitRec = key => data.outfits.find(o => o.key === key) || { key, status: '', resultFileIds: [] };
 const outfitKey = ids => ids.slice().sort().join('+');
@@ -306,7 +347,7 @@ function thumbUrl(fileId, w) {
 }
 function itemPic(item, w) {
   if (!item) return '<div class="pic empty">+</div>';
-  const cls = item.deleted ? ' deleted' : '';
+  const cls = item.deleted ? ' deleted' : isOff(item) ? ' off' : '';
   const style = ' style="--c:' + catColor(item.categoryId) + '"';
   if (item.fileId) {
     return '<div class="pic' + cls + '"' + style + '><img loading="lazy" alt="' + esc(item.name) + '" src="' + esc(thumbUrl(item.fileId, w || 400)) +
@@ -378,7 +419,7 @@ function gridOutfits(g) {
     if (seen[key]) continue;
     seen[key] = true;
     const rec = outfitRec(key);
-    out.push({ key, items, line, grid: g, status: rec.status, results: rec.resultFileIds || [], last: lastWorn(key) });
+    out.push({ key, items, line, grid: g, status: rec.status, results: rec.resultFileIds || [], last: lastWorn(key), off: items.some(isOff) });
   }
   return out;
 }
@@ -395,11 +436,11 @@ function fillGrid(categoryIds, picked) {
   return cells;
 }
 
-/** n random live items per category: { categoryId: [itemId, ...] }. */
+/** n random live, not hidden items per category: { categoryId: [itemId, ...] }. */
 function randomPick(categoryIds, n) {
   const picked = {};
   categoryIds.forEach(cid => {
-    const ids = data.items.filter(i => i.categoryId === cid && !i.deleted).map(i => i.id);
+    const ids = data.items.filter(i => i.categoryId === cid && !i.deleted && !isOff(i)).map(i => i.id);
     for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
     picked[cid] = ids.slice(0, n);
   });
@@ -412,10 +453,11 @@ function allOutfits() {
   return [...map.values()];
 }
 
-/** Today's order: not worn in the last week first, favourites first, then longest unworn; a fixed shuffle per day. */
+/** Today's order: not worn in the last week first, favourites first, then longest unworn; a fixed shuffle per day.
+ *  Outfits with a hidden (put away) item are left out. */
 function suggestions() {
   const today = todayISO(), weekAgo = shiftISO(today, -7);
-  return allOutfits().filter(o => o.status !== 'rejected').map(o => ({ o,
+  return allOutfits().filter(o => o.status !== 'rejected' && !o.off).map(o => ({ o,
     k: [o.last >= weekAgo ? 1 : 0, o.status === 'favourite' ? 0 : 1, o.last || '', hash(today + o.key)] }))
     .sort((a, b) => { for (let i = 0; i < 4; i++) if (a.k[i] !== b.k[i]) return a.k[i] < b.k[i] ? -1 : 1; return 0; })
     .map(x => x.o);
@@ -449,7 +491,7 @@ async function load() {
   state.busy++; setStatus();
   try {
     const res = await call('load', { token: state.token });
-    data = { categories: res.categories, items: res.items, grids: res.grids, outfits: res.outfits, worn: res.worn };
+    data = { categories: res.categories, subcategories: res.subcategories || [], items: res.items, grids: res.grids, outfits: res.outfits, worn: res.worn };
     saveData();
     if (res.pwaUrl != null) store.set('pwaUrl', res.pwaUrl || null);
     state.offline = false;
@@ -501,7 +543,7 @@ function logout() {
   state.token = null;
   store.set('token', null);
   store.set('data', null);
-  data = { categories: [], items: [], grids: [], outfits: [], worn: [] };
+  data = emptyData();
   closeDialog();
   showLogin();
 }
@@ -592,8 +634,10 @@ function renderToday() {
   });
   const list = suggestions().filter(o => !wornToday(o.key));
   if (!list.length) {
-    html += worn.length ? '' : emptyState('🤷', 'Усі образи відхилено. Змініть сітку або додайте нові речі.', 'До сіток', 'goGrids');
-    return html;
+    if (worn.length) return html;
+    const offOnly = allOutfits().some(o => o.status !== 'rejected' && o.off);
+    return html + (offOnly ? emptyState('🙈', 'Усі образи містять сховані речі. Покажіть підкатегорію або змініть сітку.', 'Підкатегорії', 'subcategories')
+      : emptyState('🤷', 'Усі образи відхилено. Змініть сітку або додайте нові речі.', 'До сіток', 'goGrids'));
   }
   const o = list[state.suggest % list.length];
   html += '<div class="card"><div class="card-title"><b>' + (worn.length ? 'Ще варіант' : 'Пропозиція на сьогодні') + '</b>' +
@@ -638,9 +682,10 @@ function renderGridList() {
   if (!grids.length) return html + emptyState('▦', 'Сіток ще немає. Сітка — це 3 верхні речі, 3 верхи і 3 низи, розкладені як судоку: кожен рядок, стовпчик і діагональ дає образ.');
   html += '<div class="grid-list" style="margin-top:14px">';
   for (const g of grids) {
-    const outs = gridOutfits(g), ok = outs.filter(o => o.status !== 'rejected').length;
+    const outs = gridOutfits(g).filter(o => o.status !== 'rejected'), ok = outs.filter(o => !o.off).length, off = outs.length - ok;
     html += '<button class="card grid-card" data-act="openGrid" data-id="' + g.id + '">' + boardHtml(g, false) +
       '<div><b>' + esc(g.name || 'Сітка') + '</b><div class="muted" style="font-size:14px">' + ok + ' ' + plural(ok, 'образ', 'образи', 'образів') +
+      (off ? ' (+' + off + ' 🙈)' : '') +
       ' · ' + g.categoryIds.map(catName).map(esc).join(', ') + '</div></div></button>';
   }
   return html + '</div>';
@@ -673,6 +718,7 @@ function outfitCard(o) {
   return '<div class="card outfit' + (state.hl === o.key ? ' hl' : '') + '">' +
     '<div class="mini small-pics" style="--n:' + n + '" data-act="hl" data-key="' + o.key + '">' + o.items.map(it => itemPic(it, 160)).join('') + '</div>' +
     '<div class="meta"><span>' + esc(o.line.label) + '</span>' + (o.status === 'favourite' ? '<span class="badge fav">★</span>' : '') +
+    (o.off ? '<span title="Містить сховані речі: не пропонується">🙈 сховано</span>' : '') +
     '<span>' + (o.last ? daysAgo(o.last) : '') + '</span>' + (o.results.length ? '<span>📷 ' + o.results.length + '</span>' : '') + '</div>' +
     '<div class="actions">' +
     '<button class="ico-btn' + (today ? ' on' : '') + '" data-act="wear" data-key="' + o.key + '" data-grid="' + o.grid.id + '">' + (today ? '✓ Сьогодні' : 'Одягаю') + '</button>' +
@@ -703,12 +749,13 @@ function newGridDialog() {
   function drawPick() {
     const ids = selected(), n = ids.length;
     body.querySelector('#gPick').innerHTML = ids.map(cid => {
-      const items = data.items.filter(i => i.categoryId === cid && !i.deleted);
+      const all = data.items.filter(i => i.categoryId === cid && !i.deleted), items = all.filter(i => !isOff(i)), off = all.length - items.length;
       picked[cid] = (picked[cid] || []).filter(id => items.some(i => i.id === id)).slice(0, n);
-      return '<h2 style="font-size:16px">' + esc(catName(cid)) + ' <span class="muted" style="font-weight:400">' + picked[cid].length + ' з ' + n + '</span></h2>' +
-        (items.length ? '<div class="tiles">' + items.map(it => '<button class="tile' + (picked[cid].includes(it.id) ? ' in-grid' : '') + '" data-cat="' + cid + '" data-id="' + it.id + '">' +
-          itemPic(it, 300) + '<span class="name">' + esc(it.name) + '</span></button>').join('') + '</div>'
-          : '<div class="muted" style="font-size:14px">Речей цієї категорії ще немає — клітинки залишаться порожніми.</div>');
+      return '<h2 style="font-size:16px">' + esc(catName(cid)) + ' <span class="muted" style="font-weight:400">' + picked[cid].length + ' з ' + n +
+        (off ? ' · 🙈 сховано ' + off : '') + '</span></h2>' +
+        (items.length ? groupedTiles(items, it => '<button class="tile' + (picked[cid].includes(it.id) ? ' in-grid' : '') + '" data-cat="' + cid + '" data-id="' + it.id + '">' +
+          itemPic(it, 300) + '<span class="name">' + esc(it.name) + '</span></button>')
+          : '<div class="muted" style="font-size:14px">' + (off ? 'Усі речі цієї категорії сховані' : 'Речей цієї категорії ще немає') + ' — клітинки залишаться порожніми.</div>');
     }).join('');
     body.querySelectorAll('#gPick .tile').forEach(t => t.onclick = () => {
       const list = picked[t.dataset.cat];
@@ -739,12 +786,13 @@ function replaceCellDialog(g, i) {
   const current = byId(data.items, g.cells[i]);
   const order = current ? [current.categoryId].concat(g.categoryIds.filter(c => c !== current.categoryId)) : g.categoryIds;
   const body = openDialog('Замінити річ', order.map(cid => {
-    const items = data.items.filter(it => it.categoryId === cid && !it.deleted);
-    return '<h2 style="font-size:16px">' + esc(catName(cid)) + '</h2>' + (items.length ? '<div class="tiles">' + items.map(it => {
+    // Hidden items aren't offered (the current one stays visible).
+    const items = data.items.filter(it => it.categoryId === cid && !it.deleted && (!isOff(it) || it.id === g.cells[i]));
+    return '<h2 style="font-size:16px">' + esc(catName(cid)) + '</h2>' + (items.length ? groupedTiles(items, it => {
       const inGrid = g.cells.includes(it.id);
       return '<button class="tile' + (it.id === g.cells[i] ? ' in-grid' : '') + '" data-id="' + it.id + '"' + (inGrid && it.id !== g.cells[i] ? ' disabled' : '') + '>' +
         itemPic(it, 300) + '<span class="name">' + esc(it.name) + (inGrid && it.id !== g.cells[i] ? ' · вже в сітці' : '') + '</span></button>';
-    }).join('') + '</div>' : '<div class="muted" style="font-size:14px">Немає речей.</div>');
+    }) : '<div class="muted" style="font-size:14px">Немає речей.</div>');
   }).join('') + '<button class="btn" id="rAdd">＋ Додати нову річ</button>');
   body.querySelectorAll('.tile').forEach(t => t.onclick = () => {
     const cells = g.cells.slice(); cells[i] = t.dataset.id;
@@ -807,16 +855,30 @@ $('dlg').addEventListener('close', () => { delete $('dlg').dataset.key; });
 // ---------- items (admin) ----------
 function renderItems() {
   const cats = shownCats();
-  const list = data.items.filter(it => (state.showDeleted ? it.deleted : !it.deleted) && (!state.catFilter || it.categoryId === state.catFilter))
-    .sort((a, b) => cats.findIndex(c => c.id === a.categoryId) - cats.findIndex(c => c.id === b.categoryId) || String(b.createdAt).localeCompare(String(a.createdAt)));
+  const subs = state.catFilter ? subsOf(state.catFilter) : [];
+  if (state.subFilter && state.subFilter !== '-' && !subs.some(s => s.id === state.subFilter)) state.subFilter = '';
+  const sf = state.subFilter;
+  const subMatch = it => !sf || (sf === '-' ? !liveSub(it) : (liveSub(it) || {}).id === sf);
+  // Hidden items show only on request, or when their subcategory is picked as the filter.
+  const list = data.items.filter(it => (state.showDeleted ? it.deleted : !it.deleted) && (!state.catFilter || it.categoryId === state.catFilter) &&
+    subMatch(it) && (state.showDeleted || state.showHidden || (sf && sf !== '-') || !isOff(it)));
+  const hiddenCount = data.items.filter(i => !i.deleted && isOff(i)).length;
   let html = '<button class="btn primary wide" data-act="addItem">＋ Додати річ</button><div style="height:12px"></div>';
   html += '<div class="chips"><button class="chip' + (!state.catFilter ? ' on' : '') + '" data-act="filter" data-id="">Усі</button>' +
     cats.map((c, i) => (c.trackOnly && !(cats[i - 1] || {}).trackOnly ? '<span class="chips-sep"></span>' : '') +
       '<button class="chip' + (state.catFilter === c.id ? ' on' : '') + (c.trackOnly ? ' extra' : '') + '" data-act="filter" data-id="' + c.id + '"><i style="--c:' + catColor(c.id) + '"></i>' +
       esc(c.name) + ' <span class="muted">' + data.items.filter(i => i.categoryId === c.id && !i.deleted).length + '</span></button>').join('') + '</div>';
+  if (subs.length) {
+    const live = data.items.filter(i => i.categoryId === state.catFilter && !i.deleted);
+    const subChip = (id, label, n) => '<button class="chip' + (sf === id ? ' on' : '') + '" data-act="subFilter" data-id="' + id + '">' + label + ' <span class="muted">' + n + '</span></button>';
+    html += '<div class="chips" style="margin-top:-4px">' + subChip('', 'Усі', live.length) +
+      subs.map(s => subChip(s.id, esc(s.name) + (s.hidden ? ' 🙈' : ''), live.filter(i => (liveSub(i) || {}).id === s.id).length)).join('') +
+      subChip('-', 'Без підкатегорії', live.filter(i => !liveSub(i)).length) + '</div>';
+  }
   if (state.showDeleted) html += '<div class="row" style="justify-content:space-between;margin-bottom:10px"><b>Видалені речі</b><button class="btn small" data-act="toggleDeleted">Сховати</button></div>';
-  html += list.length ? '<div class="tiles">' + list.map(it => '<button class="tile" data-act="editItem" data-id="' + it.id + '">' + itemPic(it, 300) +
-    '<span class="name">' + esc(it.name || catName(it.categoryId)) + '</span></button>').join('') + '</div>'
+  else if (state.showHidden) html += '<div class="row" style="justify-content:space-between;margin-bottom:10px"><b>Разом зі схованими 🙈</b><button class="btn small" data-act="toggleHidden">Не показувати</button></div>';
+  html += list.length ? groupedTiles(list, it => '<button class="tile" data-act="editItem" data-id="' + it.id + '">' + itemPic(it, 300) +
+    '<span class="name">' + esc(itemLabel(it)) + '</span></button>', !state.catFilter)
     : '<div class="muted" style="padding:20px 0;text-align:center">' + (state.showDeleted ? 'Видалених речей немає.' : 'Тут поки порожньо.') + '</div>';
   const noPhoto = data.items.filter(i => !i.deleted && !i.fileId).length;
   const rejected = data.outfits.filter(o => o.status === 'rejected').length;
@@ -824,6 +886,9 @@ function renderItems() {
   html += '<div class="settings">' +
     (noPhoto ? '<div class="muted" style="font-size:14px">Без фото: ' + noPhoto + ' — торкніться речі, щоб додати фото.</div>' : '') +
     '<button class="btn" data-act="categories">Категорії <span>›</span></button>' +
+    '<button class="btn" data-act="subcategories">Підкатегорії та сезон <span class="muted">' +
+      (data.subcategories.some(s => !s.deleted && s.hidden) ? '🙈 ' + data.subcategories.filter(s => !s.deleted && s.hidden).length + ' ' : '') + '›</span></button>' +
+    (hiddenCount && !state.showHidden && !state.showDeleted ? '<button class="btn" data-act="toggleHidden">Показати сховані речі <span class="muted">' + hiddenCount + ' ›</span></button>' : '') +
     '<button class="btn" data-act="rejectedList">Відхилені образи <span class="muted">' + rejected + ' ›</span></button>' +
     '<button class="btn" data-act="deletedGrids">Видалені сітки <span class="muted">' + delGrids + ' ›</span></button>' +
     (state.showDeleted ? '' : '<button class="btn" data-act="toggleDeleted">Видалені речі <span class="muted">' + data.items.filter(i => i.deleted).length + ' ›</span></button>') +
@@ -839,14 +904,17 @@ function catOptions(selectedId, extra) {
     (extras.length ? '<optgroup label="Інше (лише облік)">' + extras.map(opt).join('') + '</optgroup>' : '');
 }
 
-function itemDialog(id, defaultCat) {
+function itemDialog(id, defaultCat, defaultSub) {
   const it = id ? byId(data.items, id) : null;
   const draft = { categoryId: it ? it.categoryId : (defaultCat || state.catFilter || (shownCats()[0] || {}).id), name: it ? it.name : '', photo: null };
+  draft.subcategoryId = it ? (liveSub(it) || {}).id || ''
+    : defaultSub || (!defaultCat && state.catFilter === draft.categoryId && state.subFilter !== '-' && state.subFilter) || '';
   const returnToReplace = !!defaultCat && state.sel >= 0;
   const body = openDialog(it ? 'Річ' : 'Нова річ', '<div class="item-photo" id="iPic"></div>' +
     '<button class="btn" id="iPhoto">📷 ' + (it && it.fileId ? 'Змінити фото' : 'Зробити або обрати фото') + '</button>' +
     '<label>Назва<input class="field" id="iName" placeholder="Напр. Сірий светр" value="' + esc(draft.name) + '"></label>' +
     '<label>Категорія<select class="field" id="iCat">' + catOptions(draft.categoryId, it && !liveCats().some(c => c.id === it.categoryId) ? byId(data.categories, it.categoryId) : null) + '</select></label>' +
+    '<label>Підкатегорія<select class="field" id="iSub"></select></label>' +
     (it ? '' : '<div class="muted" style="font-size:13px">Фото можна додати пізніше — поки що буде тимчасова картинка.</div>') +
     '<button class="btn primary" id="iSave">Зберегти</button>' +
     (it ? '' : '<button class="btn" id="iSaveMore">Зберегти й додати ще</button>') +
@@ -856,19 +924,43 @@ function itemDialog(id, defaultCat) {
     if (draft.photo) { previews.__draft = draft.photo.url; preview.fileId = '__draft'; }
     body.querySelector('#iPic').innerHTML = itemPic(preview, 600);
   };
+  const subSel = body.querySelector('#iSub');
+  const drawSubs = selected => {
+    subSel.innerHTML = '<option value="">— немає (завжди видно) —</option>' +
+      subsOf(body.querySelector('#iCat').value).map(s => '<option value="' + s.id + '"' + (s.id === selected ? ' selected' : '') + '>' +
+        esc(s.name) + (s.hidden ? ' 🙈 сховано' : '') + '</option>').join('') +
+      '<option value="__new">＋ Нова підкатегорія…</option>';
+    if (subSel.value === '__new') subSel.value = '';
+  };
+  drawSubs(draft.subcategoryId);
   drawPic();
   body.querySelector('#iName').oninput = drawPic;
-  body.querySelector('#iCat').onchange = drawPic;
+  body.querySelector('#iCat').onchange = () => { drawSubs(''); drawPic(); };
+  subSel.onchange = async () => {
+    if (subSel.value !== '__new') return;
+    const name = prompt('Нова підкатегорія «' + catName(body.querySelector('#iCat').value) + '», напр. Літнє, Футболки', '');
+    if (!name || !name.trim()) { drawSubs(''); return; }
+    const cid = body.querySelector('#iCat').value;
+    const same = subsOf(cid).find(s => sameName(s.name, name));
+    if (same) { drawSubs(same.id); return; }
+    subSel.disabled = true;
+    try {
+      const s = await api('saveSubcategory', { subcategory: { categoryId: cid, name: name.trim() } });
+      upsertLocal('subcategories', 'id', s); drawSubs(s.id);
+    } catch (e) { drawSubs(''); }
+    subSel.disabled = false;
+  };
   body.querySelector('#iPhoto').onclick = async () => { const p = await pickPhoto(); if (p) { draft.photo = p; drawPic(); } };
   const save = async more => {
     const btns = body.querySelectorAll('button'); btns.forEach(b => b.disabled = true);
-    const item = { id: it ? it.id : undefined, categoryId: body.querySelector('#iCat').value, name: body.querySelector('#iName').value.trim() };
+    const item = { id: it ? it.id : undefined, categoryId: body.querySelector('#iCat').value, subcategoryId: subSel.value === '__new' ? '' : subSel.value,
+      name: body.querySelector('#iName').value.trim() };
     try {
       const saved = await api('saveItem', { item, photo: draft.photo ? { data: draft.photo.data, type: draft.photo.type } : null }, 'Збережено');
       if (draft.photo && saved.fileId) previews[saved.fileId] = draft.photo.url;
       upsertLocal('items', 'id', saved);
       render();
-      if (more) itemDialog(null, item.categoryId);
+      if (more) itemDialog(null, item.categoryId, item.subcategoryId);
       else if (returnToReplace && state.gridId) replaceCellDialog(byId(data.grids, state.gridId), state.sel);
       else closeDialog();
     } catch (e) { btns.forEach(b => b.disabled = false); }
@@ -935,6 +1027,54 @@ function categoriesDialog() {
     render(); categoriesDialog();
   };
   body.querySelector('#cAdd').onclick = () => { const v = body.querySelector('#cNew').value.trim(); if (v) saveCat({ name: v, trackOnly: body.querySelector('#cTrack').checked }); };
+}
+
+/** Subcategories per category, with 👁/🙈 to put a whole group away (e.g. summer clothes in winter). */
+function subcategoriesDialog() {
+  const all = data.subcategories;
+  const count = s => data.items.filter(i => !i.deleted && (liveSub(i) || {}).id === s.id).length;
+  const row = s => '<div class="list-row">' +
+    '<input class="field" data-sid="' + s.id + '" value="' + esc(s.name) + '"' + (s.deleted ? ' disabled' : '') + '>' +
+    '<span class="muted" style="font-size:13px;min-width:1.5em;text-align:right">' + (s.deleted ? '' : count(s)) + '</span>' +
+    '<button class="btn small' + (s.hidden ? ' on' : '') + '" data-hide="' + s.id + '"' + (s.deleted ? ' disabled' : '') +
+      ' title="' + (s.hidden ? 'Сховано — показати' : 'Видно — сховати') + '">' + (s.hidden ? '🙈' : '👁') + '</button>' +
+    '<button class="btn small' + (s.deleted ? '' : ' danger') + '" data-sdel="' + s.id + '">' + (s.deleted ? '↺' : '✕') + '</button></div>';
+  const body = openDialog('Підкатегорії та сезон',
+    '<div class="muted" style="font-size:13px">Підкатегорія групує речі всередині категорії (напр. Верх → Літнє, Футболки). ' +
+    '🙈 ховає всі її речі: вони не пропонуються на сьогодні, не обираються для сіток і не показуються в «Речах». ' +
+    'Речі без підкатегорії видно завжди.</div>' +
+    shownCats().map(c => {
+      const subs = all.filter(s => s.categoryId === c.id).sort((a, b) => (a.deleted - b.deleted) || collator.compare(a.name, b.name));
+      return '<div><h2 style="font-size:16px;margin:8px 0"><i style="display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:' + catColor(c.id) + '"></i>' +
+        esc(c.name) + '</h2><div class="list">' + subs.map(row).join('') +
+        '<div class="list-row"><input class="field" data-newfor="' + c.id + '" placeholder="Нова підкатегорія"><button class="btn small" data-addfor="' + c.id + '">Додати</button></div></div></div>';
+    }).join('') +
+    (all.some(s => !s.deleted && s.hidden) ? '<button class="btn" id="sShowAll">👁 Показати все</button>' : ''));
+  const save = async s => {
+    try { upsertLocal('subcategories', 'id', await api('saveSubcategory', { subcategory: s })); render(); subcategoriesDialog(); } catch (e) { /* toast shown */ }
+  };
+  body.querySelectorAll('input[data-sid]').forEach(inp => inp.onchange = () => inp.value.trim() && save({ id: inp.dataset.sid, name: inp.value.trim() }));
+  body.querySelectorAll('[data-hide]').forEach(b => b.onclick = () => save({ id: b.dataset.hide, hidden: !byId(all, b.dataset.hide).hidden }));
+  body.querySelectorAll('[data-sdel]').forEach(b => b.onclick = () => save({ id: b.dataset.sdel, deleted: !byId(all, b.dataset.sdel).deleted }));
+  body.querySelectorAll('[data-addfor]').forEach(b => {
+    const inp = body.querySelector('[data-newfor="' + b.dataset.addfor + '"]');
+    const add = () => {
+      const name = inp.value.trim();
+      if (!name) return;
+      const old = all.find(s => s.categoryId === b.dataset.addfor && sameName(s.name, name));
+      if (old && !old.deleted) { toast('Така підкатегорія вже є'); return; }
+      save(old ? { id: old.id, deleted: false } : { categoryId: b.dataset.addfor, name });
+    };
+    b.onclick = add;
+    inp.onkeydown = e => { if (e.key === 'Enter') add(); };
+  });
+  const showAll = body.querySelector('#sShowAll');
+  if (showAll) showAll.onclick = async () => {
+    showAll.disabled = true;
+    try { for (const s of all.filter(x => !x.deleted && x.hidden)) upsertLocal('subcategories', 'id', await api('saveSubcategory', { subcategory: { id: s.id, hidden: false } })); }
+    catch (e) { /* toast shown */ }
+    render(); subcategoriesDialog();
+  };
 }
 
 function rejectedDialog() {
@@ -1004,9 +1144,12 @@ const ACTIONS = {
   nextSuggest: () => { state.suggest++; render(); },
   addItem: () => itemDialog(null),
   editItem: d => itemDialog(d.id),
-  filter: d => { state.catFilter = d.id; render(); },
+  filter: d => { state.catFilter = d.id; state.subFilter = ''; render(); },
+  subFilter: d => { state.subFilter = d.id; render(); },
   toggleDeleted: () => { state.showDeleted = !state.showDeleted; render(); window.scrollTo(0, 0); },
+  toggleHidden: () => { state.showHidden = !state.showHidden; render(); window.scrollTo(0, 0); },
   categories: categoriesDialog,
+  subcategories: () => subcategoriesDialog(),
   rejectedList: rejectedDialog,
   deletedGrids: deletedGridsDialog,
 };
